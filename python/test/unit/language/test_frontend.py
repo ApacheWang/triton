@@ -2422,3 +2422,56 @@ def test_cache_policy_ir_attrs():
         tl.store(Out + offsets, value, cache_modifier=".wt", eviction_policy="evict_last")
 
     run_filecheck_test(kernel, args=(MockTensor(tl.float32), MockTensor(tl.float32), 128))
+
+
+def test_rrshift_uses_lhs_signedness():
+    import numpy as np
+    from triton.language.semantic import IncompatibleTypeErrorImpl, TritonSemantic
+    from triton.runtime.interpreter import InterpreterBuilder, TensorHandle
+
+    ops = []
+
+    class RecordingBuilder(InterpreterBuilder):
+
+        def create_ashr(self, lhs, rhs):
+            ops.append("ashr")
+            return super().create_ashr(lhs, rhs)
+
+        def create_lshr(self, lhs, rhs):
+            ops.append("lshr")
+            return super().create_lshr(lhs, rhs)
+
+    sem = TritonSemantic(RecordingBuilder())
+
+    for rhs_dtype, np_dtype, lhs_val, expected_op, expected_dtype in [
+        (tl.int1, np.bool_, -8, "ashr", tl.int32),
+        (tl.int1, np.bool_, -(1 << 40), "ashr", tl.int64),
+        (tl.int1, np.bool_, tl.constexpr(-8), "ashr", tl.int32),
+        (tl.int1, np.bool_, 0x80000000, "lshr", tl.uint32),
+        (tl.uint8, np.uint8, 200, "lshr", tl.uint8),
+        (tl.int8, np.int8, -8, "ashr", tl.int8),
+    ]:
+        rhs = tl.tensor(TensorHandle(np.array([0, 1], dtype=np_dtype), rhs_dtype), tl.block_type(rhs_dtype, [2]))
+        ops.clear()
+        res = rhs.__rrshift__(lhs_val, _semantic=sem)
+        assert ops == [expected_op]
+        assert res.dtype == expected_dtype
+
+    lhs_signed = tl.tensor(TensorHandle(np.array([-8, -4], dtype=np.int8), tl.int8), tl.block_type(tl.int8, [2]))
+    rhs_unsigned = tl.tensor(TensorHandle(np.array([0, 1], dtype=np.uint8), tl.uint8), tl.block_type(tl.uint8, [2]))
+    ops.clear()
+    res = rhs_unsigned.__rrshift__(lhs_signed, _semantic=sem)
+    assert ops == ["ashr"]
+    assert res.dtype == tl.uint8
+
+    lhs_unsigned = tl.tensor(TensorHandle(np.array([200, 128], dtype=np.uint8), tl.uint8), tl.block_type(tl.uint8, [2]))
+    rhs_signed = tl.tensor(TensorHandle(np.array([0, 1], dtype=np.int8), tl.int8), tl.block_type(tl.int8, [2]))
+    ops.clear()
+    res = rhs_signed.__rrshift__(lhs_unsigned, _semantic=sem)
+    assert ops == ["lshr"]
+    assert res.dtype == tl.uint8
+
+    ptr_rhs = tl.tensor(TensorHandle(np.array([0, 0], dtype=np.uint64), tl.pointer_type(tl.int32)),
+                        tl.block_type(tl.pointer_type(tl.int32), [2]))
+    with pytest.raises(IncompatibleTypeErrorImpl):
+        ptr_rhs.__rrshift__(-8, _semantic=sem)

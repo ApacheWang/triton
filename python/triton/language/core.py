@@ -1045,7 +1045,15 @@ class tensor(base_value):
     def __rrshift__(self, other, _semantic=None):
         check_bit_width(other, self)
         other = _unwrap_if_constexpr(other)
-        if self.dtype.is_int_signed():
+        if isinstance(other, tensor):
+            is_signed = other.dtype.is_int_signed()
+        elif isinstance(other, int) and self.dtype.is_int():
+            lhs_ty = _semantic.to_tensor_type(other)
+            is_signed = (self.dtype.is_int_signed()
+                         if lhs_ty.kind().value <= self.dtype.kind().value else lhs_ty.is_int_signed())
+        else:
+            is_signed = self.dtype.is_int_signed()
+        if is_signed:
             return _semantic.ashr(other, self)
         else:
             return _semantic.lshr(other, self)

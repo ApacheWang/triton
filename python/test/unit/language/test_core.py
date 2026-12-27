@@ -678,6 +678,34 @@ def test_interpreter_ashr_does_not_mutate_uint64_rhs(device):
     np.testing.assert_equal(to_numpy(z_tri), y + np.uint64(1 << 63))
 
 
+@pytest.mark.interpreter
+def test_rrshift_scalar_with_bool_rhs(device):
+
+    @triton.jit
+    def kernel(Z_I32, Z_I64, Z_U32, X, LHS_I64: tl.constexpr, BLOCK: tl.constexpr):
+        off = tl.arange(0, BLOCK)
+        mask = tl.load(X + off) != 0
+        tl.store(Z_I32 + off, (-8) >> mask)
+        tl.store(Z_I64 + off, LHS_I64 >> mask)
+        tl.store(Z_U32 + off, 0x80000000 >> mask)
+
+    x = np.array([0, 1, 0, 1], dtype=np.int32)
+    z_i32 = np.empty_like(x)
+    z_i64 = np.empty(4, dtype=np.int64)
+    z_u32 = np.empty(4, dtype=np.uint32)
+
+    z_i32_tri = to_triton(z_i32, device=device)
+    z_i64_tri = to_triton(z_i64, device=device)
+    z_u32_tri = to_triton(z_u32, device=device)
+    x_tri = to_triton(x, device=device)
+    kernel[(1, )](z_i32_tri, z_i64_tri, z_u32_tri, x_tri, LHS_I64=-(1 << 40), BLOCK=4)
+    np.testing.assert_equal(to_numpy(z_i32_tri), np.array([-8, -4, -8, -4], dtype=np.int32))
+    np.testing.assert_equal(to_numpy(z_i64_tri),
+                            np.array([-(1 << 40), -(1 << 39), -(1 << 40), -(1 << 39)], dtype=np.int64))
+    np.testing.assert_equal(to_numpy(z_u32_tri),
+                            np.array([0x80000000, 0x40000000, 0x80000000, 0x40000000], dtype=np.uint32))
+
+
 # ---------------
 # test compare ops
 # ---------------
